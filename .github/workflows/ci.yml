@@ -20,9 +20,23 @@ jobs:
           xcodebuild -version
       - name: Unit and boundary tests
         run: swift test --enable-code-coverage
+      - name: CLI smoke test
+        run: |
+          swift build --product contour-tool
+          python3 Tools/check_cli.py
       - name: Build runnable example for iOS Simulator
         run: >-
           xcodebuild -project Examples/ContourExample.xcodeproj
-          -scheme ContourExample -sdk iphonesimulator
+          -scheme ContourExample -configuration Debug -sdk iphonesimulator
           -destination 'generic/platform=iOS Simulator'
           -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+      - name: Verify app behavior across two launches
+        timeout-minutes: 10
+        run: python3 Tools/simulator_smoke.py
+      - name: Upload simulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-evidence
+          path: artifacts/
+          if-no-files-found: ignore

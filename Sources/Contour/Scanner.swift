@@ -5,8 +5,21 @@ public final class ScanCancellation {
     private let lock = NSLock()
     private var value = false
     public init() {}
-    public func cancel() { lock.lock(); value = true; lock.unlock() }
-    public var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
+    public func cancel() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+    public var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
+public enum ScanError: Error {
+    case notDirectory, cannotEnumerate, differentRoots, incompleteSnapshot, unsupportedSnapshot
+    case invalidSnapshot, invalidDestination, sizeOverflow
 }
 
 public struct FileRecord: Codable, Equatable {
@@ -15,119 +28,140 @@ public struct FileRecord: Codable, Equatable {
     public let allocatedBytes: UInt64
     public let modifiedAt: Double
     public let identity: String
-    /// Only the first path for a hard-linked inode contributes to totals.
+    /// The lexicographically first path for a hard-linked inode contributes to totals.
     public let countsTowardTotal: Bool
-}
-public struct ScanIssue: Codable, Equatable { public let path: String; public let reason: String }
-public struct DiskSnapshot: Codable {
-    public let formatVersion: Int
-    public let root: String
-    public let startedAt: Date
-    public let finishedAt: Date
-    public let files: [FileRecord]
-    public let issues: [ScanIssue]
-    public let cancelled: Bool
-    public let skippedLinks: Int
-    public var logicalBytes: UInt64 { files.filter(\.countsTowardTotal).reduce(0) { $0 + $1.logicalBytes } }
-    public var allocatedBytes: UInt64 { files.filter(\.countsTowardTotal).reduce(0) { $0 + $1.allocatedBytes } }
-    public func largestFiles(limit: Int) -> [FileRecord] {
-        Array(files.sorted { $0.logicalBytes == $1.logicalBytes ? $0.path < $1.path : $0.logicalBytes > $1.logicalBytes }.prefix(max(0, limit)))
+
+    var directory: String {
+        guard let slash = path.firstIndex(of: "/") else { return "(root)" }
+        let name = String(path[..<slash])
+        return name == "(root)" ? "./(root)" : name
     }
-    public var bytesByExtension: [String: UInt64] {
-        Dictionary(grouping: files.filter(\.countsTowardTotal), by: {
-            let ext = ($0.path as NSString).pathExtension.lowercased()
-            return ext.isEmpty ? "(none)" : ext
-        }).mapValues { $0.reduce(0) { $0 + $1.logicalBytes } }
+    var suffix: String {
+        let ext = (path as NSString).pathExtension.lowercased()
+        if ext == "(none)" { return ".(none)" }
+        return ext.isEmpty ? "(none)" : ext
     }
-    public var bytesByTopDirectory: [String: UInt64] {
-        Dictionary(grouping: files.filter(\.countsTowardTotal), by: {
-            $0.path.contains("/") ? String($0.path.split(separator: "/")[0]) : "(root)"
-        }).mapValues { $0.reduce(0) { $0 + $1.logicalBytes } }
-    }
-    public func json() throws -> Data {
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        return try encoder.encode(self)
-    }
-    public static func decode(_ data: Data) throws -> DiskSnapshot {
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
-        let value = try decoder.decode(Self.self, from: data)
-        guard value.formatVersion == 1 else { throw ScanError.unsupportedSnapshot }
-        guard Set(value.files.map(\.path)).count == value.files.count else { throw ScanError.invalidSnapshot }
-        return value
+
+    func counted(_ counts: Bool) -> Self {
+        Self(path: path, logicalBytes: logicalBytes, allocatedBytes: allocatedBytes,
+             modifiedAt: modifiedAt, identity: identity, countsTowardTotal: counts)
     }
 }
-public enum ScanError: Error { case notDirectory, cannotEnumerate, differentRoots, incompleteSnapshot, unsupportedSnapshot, invalidSnapshot }
-public struct ChangedFile { public let before: FileRecord; public let after: FileRecord }
-public struct SnapshotDifference {
-    public let added: [FileRecord]
-    public let removed: [FileRecord]
-    public let changed: [ChangedFile]
-    public init(before: DiskSnapshot, after: DiskSnapshot) throws {
-        guard before.root == after.root else { throw ScanError.differentRoots }
-        guard !before.cancelled, !after.cancelled, before.issues.isEmpty, after.issues.isEmpty else {
-            throw ScanError.incompleteSnapshot
-        }
-        let old = Dictionary(uniqueKeysWithValues: before.files.map { ($0.path, $0) })
-        let new = Dictionary(uniqueKeysWithValues: after.files.map { ($0.path, $0) })
-        added = after.files.filter { old[$0.path] == nil }
-        removed = before.files.filter { new[$0.path] == nil }
-        changed = after.files.compactMap { item in
-            guard let previous = old[item.path], previous.logicalBytes != item.logicalBytes ||
-                previous.allocatedBytes != item.allocatedBytes || previous.modifiedAt != item.modifiedAt ||
-                previous.identity != item.identity else { return nil }
-            return ChangedFile(before: previous, after: item)
+
+public struct ScanIssue: Codable, Equatable {
+    public let path: String
+    public let reason: String
+}
+
+private final class VisitLog {
+    let root: URL
+    let start = Date()
+    let issueLimit: Int
+    var issues: [ScanIssue] = []
+    var issueCount = 0
+    var links = 0
+    var cancelled = false
+
+    init(root: URL, issueLimit: Int) {
+        self.root = root
+        self.issueLimit = issueLimit
+    }
+
+    func note(_ url: URL, _ reason: String) {
+        issueCount += 1
+        if issues.count < issueLimit {
+            issues.append(ScanIssue(path: url.path, reason: reason))
         }
     }
 }
 
 public struct DiskScanner {
     public init() {}
-    /// Synchronous, off-main API. Progress runs on the caller's queue every 128 entries and at completion.
+
+    /// Synchronous. Run off the main thread. Progress counts visited directory entries.
     public func scan(root: URL, cancellation: ScanCancellation = ScanCancellation(),
                      progress: ((Int) -> Void)? = nil) throws -> DiskSnapshot {
+        var files: [FileRecord] = []
+        let log = try walk(root, cancellation, progress, issueLimit: .max) { record, _ in
+            files.append(record)
+        }
+        return try DiskSnapshot(root: log.root.path, startedAt: log.start, finishedAt: Date(),
+                                files: files, issues: log.issues, cancelled: log.cancelled || cancellation.isCancelled,
+                                skippedLinks: log.links)
+    }
+
+    /// Retains buckets, up to topN representatives and the identities with more than one link.
+    public func summarize(root: URL, topN: Int = 10, asOf date: Date = Date(),
+                          cancellation: ScanCancellation = ScanCancellation(),
+                          progress: ((Int) -> Void)? = nil) throws -> DiskSummary {
+        var builder = Totals(topN: topN, asOf: date)
+        var linked: [String: FileRecord] = [:]
+        var paths = 0
+        let log = try walk(root, cancellation, progress, issueLimit: 32) { record, linkCount in
+            paths += 1
+            if linkCount > 1 {
+                if let earlier = linked[record.identity], earlier.path < record.path { return }
+                linked[record.identity] = record
+            } else {
+                try builder.add(record)
+            }
+        }
+        for record in linked.values { try builder.add(record) }
+        return builder.result(root: log.root.path, pathCount: paths, issues: log.issues,
+                              issueCount: log.issueCount, skippedLinks: log.links,
+                              cancelled: log.cancelled || cancellation.isCancelled)
+    }
+
+    private func walk(_ root: URL, _ cancellation: ScanCancellation, _ progress: ((Int) -> Void)?,
+                      issueLimit: Int, consume: (FileRecord, UInt64) throws -> Void) throws -> VisitLog {
+        guard root.isFileURL else { throw ScanError.notDirectory }
         let root = root.standardizedFileURL.resolvingSymlinksInPath()
         var rootInfo = CTFileInfo()
         guard root.path.withCString({ CTReadFileInfo($0, &rootInfo) }) == 0, rootInfo.isDirectory != 0 else {
             throw ScanError.notDirectory
         }
-        let started = Date()
-        var issues: [ScanIssue] = []
-        var records: [FileRecord] = []
-        var identities: Set<String> = []
-        var links = 0
-        var visited = 0
+        let log = VisitLog(root: root, issueLimit: issueLimit)
         let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+        guard let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [],
                                                               options: [], errorHandler: { url, error in
-            issues.append(ScanIssue(path: url.path, reason: error.localizedDescription))
+            log.note(url, error.localizedDescription)
             return !cancellation.isCancelled
         }) else { throw ScanError.cannotEnumerate }
+        var visited = 0
         while !cancellation.isCancelled, let url = enumerator.nextObject() as? URL {
             visited += 1
-            if visited % 128 == 0 { progress?(visited) }
-            var info = CTFileInfo()
-            let error = url.path.withCString { CTReadFileInfo($0, &info) }
-            guard error == 0 else {
-                issues.append(ScanIssue(path: url.path, reason: "lstat errno=\(error)")); continue
+            if visited % 128 == 0 {
+                progress?(visited)
+                if cancellation.isCancelled { break }
             }
-            if info.isSymbolicLink != 0 { links += 1; enumerator.skipDescendants(); continue }
-            guard info.isRegular != 0 else { continue }
-            // Defense against an already-replaced ancestor; this isn't an adversarial sandbox API.
-            let resolvedPath = url.resolvingSymlinksInPath().path
-            guard resolvedPath.hasPrefix(prefix) else {
-                enumerator.skipDescendants()
-                issues.append(ScanIssue(path: url.path, reason: "resolved outside root")); continue
+            try autoreleasepool {
+                var info = CTFileInfo()
+                var count: UInt64 = 0
+                let error = url.path.withCString { CTReadFileInfoWithLinks($0, &info, &count) }
+                guard error == 0 else {
+                    log.note(url, "lstat errno=\(error)")
+                    enumerator.skipDescendants()
+                    return
+                }
+                if info.isSymbolicLink != 0 {
+                    log.links += 1
+                    enumerator.skipDescendants()
+                    return
+                }
+                guard info.isRegular != 0 else { return }
+                let path = url.resolvingSymlinksInPath().path
+                guard path.hasPrefix(prefix) else {
+                    log.note(url, "resolved outside root")
+                    return
+                }
+                try consume(FileRecord(path: String(path.dropFirst(prefix.count)),
+                                       logicalBytes: info.logicalBytes, allocatedBytes: info.allocatedBytes,
+                                       modifiedAt: info.modifiedAt, identity: "\(info.device):\(info.inode)",
+                                       countsTowardTotal: true), count)
             }
-            let identity = "\(info.device):\(info.inode)"
-            records.append(FileRecord(path: String(resolvedPath.dropFirst(prefix.count)),
-                                      logicalBytes: info.logicalBytes, allocatedBytes: info.allocatedBytes,
-                                      modifiedAt: info.modifiedAt, identity: identity,
-                                      countsTowardTotal: identities.insert(identity).inserted))
         }
-        progress?(visited)
-        return DiskSnapshot(formatVersion: 1, root: root.path, startedAt: started, finishedAt: Date(),
-                            files: records.sorted { $0.path < $1.path }, issues: issues,
-                            cancelled: cancellation.isCancelled, skippedLinks: links)
+        if visited == 0 || visited % 128 != 0 { progress?(visited) }
+        log.cancelled = cancellation.isCancelled
+        return log
     }
 }
