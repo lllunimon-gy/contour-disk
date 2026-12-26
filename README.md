@@ -1,37 +1,62 @@
 # Contour
 
-给一个目录建立磁盘快照，解释空间分布，再比较下一次扫描发生了什么。
-扫描只读；不把“占了多少空间”直接等同于“可以释放多少空间”。
+[![CI](https://github.com/lllunimon-gy/contour-disk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lllunimon-gy/contour-disk/actions/workflows/ci.yml)　**gy** · Swift 5.9+ / Objective-C · iOS 15+ / macOS 12+ · MIT
 
-作者：**gy** · MIT · iOS 15+ / macOS 12+ · Swift + Objective-C
+应用新增了 1.50 MiB 的离线地图，为什么只超预算 1.00 MiB？Contour 把“增长了多少”“已经占了多少”和“超出目标多少”放在同一份报告里。扫描本身只读。
 
-## 运行
+<img src="Documentation/growth.png" width="310" alt="Contour 示例的 iOS 模拟器运行截图">
 
-Mac：`swift test`。Xcode：打开 `Examples/ContourExample.xcodeproj` 并运行。
-示例在自己的缓存目录造数据，可扫描、取消、保存基线和比较；不接触其他业务目录。
+## 运行空间报告
 
-```swift
-// 在后台队列运行；progress 也在该队列回调。
-let token = ScanCancellation()
-let snapshot = try DiskScanner().scan(root: directory, cancellation: token)
-print(snapshot.logicalBytes, snapshot.allocatedBytes)
-let report = try snapshot.json()
+在 Mac 上克隆仓库，用 Xcode 打开 [示例工程](Examples/ContourExample.xcodeproj)，选择 iPhone 模拟器运行。示例直接依赖仓库根目录的 Swift Package。已有工程可以在 Xcode 的 Add Package Dependencies 中选择本地目录，勾选 `Contour` 产品。要固定版本，可使用仓库 URL 和经过验证的提交号。
+
+```sh
+git clone https://github.com/lllunimon-gy/contour-disk.git
+cd contour-disk
+swift test
+open Examples/ContourExample.xcodeproj
 ```
 
-## 报告包含什么
+首次运行生成 256 个本地样本。保存基线，添加离线包，查看增长、目录预算、文件分组和大文件排行。还原样本只处理经过内容检查的 3 个实验地图文件。基线存放在扫描目录之外。
 
-文件逻辑长度、系统报告的已分配大小、inode 身份、修改时间、扩展名和一级目录汇总、
-Top N 文件、失败项、跳过的符号链接数、起止时间及是否取消。
-同一设备上的硬链接只计一次总量，文件列表仍保留每条路径。
+## 选择扫描方式
 
-快照比较按路径匹配，并考虑大小、修改时间和身份。不计算内容哈希，不能识别保留元数据的内容改写。
-不完整快照禁止进行精确差异比较；重命名呈现为删除加新增。
+```swift
+import Foundation
+import Contour
 
-## 边界
+// 在后台调用，进度回调也在该队列执行。
+func inspect(_ directory: URL, baselineFile: URL, token: ScanCancellation) throws {
+    let scanner = DiskScanner()
+    let report = try scanner.summarize(root: directory, topN: 5, cancellation: token)
+    guard report.isComplete else { return }
+    print(report.total.logicalBytes, report.total.allocatedBytes)
+    print(try report.budgets(["Offline": 32 * 1024 * 1024]))
+    let current = try scanner.scan(root: directory, cancellation: token)
+    guard current.isComplete else { return }
+    let baseline = Baseline(url: baselineFile)
+    if FileManager.default.fileExists(atPath: baselineFile.path) {
+        let before = try baseline.load(for: directory)
+        let delta = try SnapshotDifference(before: before, after: current)
+        print(delta.directories)
+    } else {
+        try baseline.save(current)
+    }
+}
+```
 
-这是应用自有目录的诊断工具，不是对抗恶意并发路径替换的安全沙箱。
-根目录先解析符号链接；后代链接跳过。扫描期间文件可以变化，结果不是瞬时事务快照。
-APFS 克隆/共享块无法由这些属性准确去重，allocatedBytes 不等于删除后回收空间。
-结果占用 O(文件数) 内存；超大目录的流式输出列为后续练习。
+只想要排行、预算或分布，调用 `summarize` 即可。需要比较每条路径时用 `scan`，再从 `snapshot.summary` 计算分组即可避免再次遍历文件系统。上例把两种入口放在一起演示。
 
-[设计](Documentation/design.md) · [实验](Documentation/experiments.md) · [验证](Documentation/validation.md)
+## 在 macOS 命令行使用
+
+```sh
+swift run contour-tool summary ./Samples 5
+swift run contour-tool snapshot ./Samples ./before.json
+# 改变 Samples 下的测试数据后
+swift run contour-tool snapshot ./Samples ./after.json
+swift run contour-tool diff ./before.json ./after.json
+```
+
+使用自己创建的测试目录。命令行拒绝已有的输出文件。库的 `Baseline.save` 允许原子更新指定基线。错误或取消会阻止预算结论与完整基线发布。摘要含绝对根路径，快照还含相对路径和文件身份，分享前应自行脱敏。
+
+[设计](Documentation/design.md) · [动手实验](Documentation/experiments.md) · [验证记录](Documentation/validation.md) · [变更记录](CHANGELOG.md) · [参与开发](CONTRIBUTING.md)

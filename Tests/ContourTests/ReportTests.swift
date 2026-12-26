@@ -105,3 +105,17 @@ final class ReportTests: XCTestCase {
         XCTAssertThrowsError(try SnapshotDifference(before: partial, after: partial))
     }
 }
+
+extension ReportTests {
+    func testAliasOfNestedFolderAndMissingRootDoNotAcceptBaseline() throws {
+        try put("folder/item.jpg")
+        let alias = folder.appendingPathComponent("outside-alias")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: root.appendingPathComponent("folder"))
+        let snapshot = try scanner.scan(root: root)
+        let indirect = Baseline(url: alias.appendingPathComponent("hidden.json"))
+        XCTAssertThrowsError(try indirect.save(snapshot))
+        XCTAssertFalse(fm.fileExists(atPath: indirect.url.path))
+        try baseline.save(snapshot)
+        XCTAssertThrowsError(try baseline.load(for: folder.appendingPathComponent("another")))
+    }
+}

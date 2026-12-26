@@ -3,7 +3,7 @@ import SwiftUI
 import Contour
 
 struct StorageStudy {
-    enum Action { case scan, grow, save }
+    enum Action { case scan, grow, save, restoreSample }
     struct Result {
         let snapshot: DiskSnapshot
         let stats: DiskSummary
@@ -42,7 +42,29 @@ struct StorageStudy {
         }
     }
 
+    // Only the three exact demonstration files may be removed, after explicit confirmation.
+    private func restoreSample(token: ScanCancellation) throws {
+        let offline = root.appendingPathComponent("离线", isDirectory: true)
+        let expected = Data(repeating: 0x4d, count: 512 * 1024)
+        let fm = FileManager.default
+        for folder in [directory, root, offline] {
+            let type = try fm.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType
+            guard type == .typeDirectory else { throw ScanError.invalidDestination }
+        }
+        for i in 1...3 {
+            if token.isCancelled { throw CancellationError() }
+            let file = offline.appendingPathComponent("地图-\(i).pack")
+            guard fm.fileExists(atPath: file.path) else { continue }
+            let info = try fm.attributesOfItem(atPath: file.path)
+            guard info[.type] as? FileAttributeType == .typeRegular,
+                  (info[.size] as? NSNumber)?.intValue == expected.count,
+                  try Data(contentsOf: file) == expected else { throw ScanError.invalidDestination }
+            try fm.removeItem(at: file)
+        }
+    }
+
     func run(_ action: Action, token: ScanCancellation, progress: @escaping (Int) -> Void) throws -> Result {
+        if action == .restoreSample { try restoreSample(token: token) }
         try prepare(grow: action == .grow, token: token)
         if token.isCancelled { throw CancellationError() }
         let snapshot = try DiskScanner().scan(root: root, cancellation: token, progress: progress)
@@ -114,7 +136,7 @@ final class StudyModel: ObservableObject {
                 message = completed.notice
                 if let stage { record(stage, completed) }
             } catch is CancellationError {
-                message = "扫描已取消，仍显示上一次完成的报告。"
+                message = "扫描已取消。请重新扫描以查看最新样本。"
             } catch {
                 message = "未能完成操作。\(error.localizedDescription)"
             }

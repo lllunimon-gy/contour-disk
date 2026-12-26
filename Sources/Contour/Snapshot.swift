@@ -23,6 +23,12 @@ public struct DiskSnapshot: Codable {
               startedAt.timeIntervalSince1970.isFinite, finishedAt.timeIntervalSince1970.isFinite else {
             throw ScanError.invalidSnapshot
         }
+        if root != "/" {
+            guard root.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+                .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
+                throw ScanError.invalidSnapshot
+            }
+        }
         var normalized = files.sorted { $0.path < $1.path }
         var counted: Set<String> = []
         var owners: [String: Int] = [:]

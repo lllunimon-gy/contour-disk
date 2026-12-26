@@ -100,7 +100,12 @@ public struct DiskScanner {
         let log = try walk(root, cancellation, progress, issueLimit: 32) { record, linkCount in
             paths += 1
             if linkCount > 1 {
-                if let earlier = linked[record.identity], earlier.path < record.path { return }
+                if let earlier = linked[record.identity] {
+                    guard earlier.logicalBytes == record.logicalBytes, earlier.allocatedBytes == record.allocatedBytes else {
+                        throw ScanError.invalidSnapshot
+                    }
+                    if earlier.path < record.path { return }
+                }
                 linked[record.identity] = record
             } else {
                 try builder.add(record)

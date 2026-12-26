@@ -1,12 +1,17 @@
-# 验证范围
+# 验证与复现
 
-CI 分两步：macOS 上运行 Swift Package 测试，再构建 iOS Simulator 示例 App。
-模拟器构建成功不代表真机实验完成。iOS 文件保护、系统挂起、后台执行、
-低存储空间、实际能耗必须在设备上验证。
+[c635d83 的完整运行](https://github.com/lllunimon-gy/contour-disk/actions/runs/51911354406) 通过 14 项 Swift 测试、命令行实验、Release 示例构建和模拟器重开。第一次 256 条路径、5,046,272 字节。第二次 259 条、6,619,136 字节。离线增长 1,572,864 字节，超预算 1,048,576 字节。截图来自这次模拟器运行。
 
-本版本不附虚构的性能数字。实验时填写设备型号、系统版本、提交 SHA、
-Release/Debug、数据规模、重复次数及原始输出。
+```sh
+swift test --enable-code-coverage
+xcodebuild -project Examples/ContourExample.xcodeproj -scheme ContourExample \
+  -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+python3 Tools/simulator_smoke.py
+```
 
-| 场景 | 设备/系统 | 提交 | 操作 | 原始结果 |
-|---|---|---|---|---|
-| 真机验证 | 待填写 | 待填写 | 见 experiments.md | 尚未执行 |
+在仓库根目录执行。需要 Mac、Xcode 和可用的 iPhone 模拟器运行时。脚本在本地创建并移除本次专用的模拟器，保留 `artifacts/` 中的结果与截图。两次启动共用一次安装。CI 另用最新 SDK 构建 Release 示例。
+
+`C617.1` 对应应用自有容器内的文件元数据访问。清单随 Swift Package 资源打包。分发前根据实际集成方式复核 [Apple 的用途说明](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons)。示例没有上传逻辑。
+
+实际可回收空间、文件保护、系统清理 Caches 和共享块仍要在目标设备上验证。

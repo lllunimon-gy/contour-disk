@@ -65,6 +65,8 @@ private struct UsageCard: View {
 private struct ReportView: View {
     @StateObject private var model = StudyModel()
     @State private var confirm = false
+    @State private var restore = false
+    @State private var grouping = 0
 
     var body: some View {
         List {
@@ -80,6 +82,7 @@ private struct ReportView: View {
                 }
             }
             if let report = model.result {
+                let hasMaps = report.snapshot.files.contains { $0.path.hasPrefix("离线/地图-") }
                 Section { UsageCard(stats: report.stats) }
                 Section {
                     if let delta = report.delta {
@@ -105,9 +108,13 @@ private struct ReportView: View {
                             if report.baselineBytes == nil { model.perform(.save) } else { confirm = true }
                         }.buttonStyle(.borderedProminent)
                         Spacer()
-                        Button("添加离线包") { model.perform(.grow) }
-                            .buttonStyle(.bordered)
-                            .disabled(report.baselineBytes == nil || report.stats.pathCount >= 259)
+                        if hasMaps {
+                            Button("还原样本") { restore = true }.buttonStyle(.bordered)
+                        } else {
+                            Button("添加离线包") { model.perform(.grow) }
+                                .buttonStyle(.bordered)
+                                .disabled(report.baselineBytes == nil)
+                        }
                     }.disabled(model.busy || !report.snapshot.isComplete)
                 } header: { Text("基线比较") }
                 if !report.budgets.isEmpty {
@@ -128,6 +135,22 @@ private struct ReportView: View {
                         }
                     } header: { Text("目录预算 · 按逻辑大小") }
                 }
+                Section {
+                    Picker("分组", selection: $grouping) {
+                        Text("扩展名").tag(0)
+                        Text("修改时间").tag(1)
+                    }.pickerStyle(.segmented)
+                    let rows = grouping == 0 ? report.stats.byExtension : report.stats.byAge
+                    ForEach(rows.keys.sorted(), id: \.self) { key in
+                        if let usage = rows[key] {
+                            HStack {
+                                Text(grouping == 0 ? key : ageTitle(key))
+                                Spacer()
+                                Text("\(usage.files) 个 · \(size(usage.logicalBytes))").foregroundColor(.secondary)
+                            }.font(.subheadline)
+                        }
+                    }
+                } header: { Text("文件分组") }
                 Section {
                     ForEach(report.stats.largest, id: \.path) { file in
                         HStack {
@@ -151,6 +174,16 @@ private struct ReportView: View {
             Button("更新基线") { model.perform(.save) }
             Button("取消", role: .cancel) {}
         }
+        .confirmationDialog("移除示例生成的离线地图？已保存的基线会保留。", isPresented: $restore,
+                            titleVisibility: .visible) {
+            Button("还原样本", role: .destructive) { model.perform(.restoreSample) }
+            Button("取消", role: .cancel) {}
+        }
         .onAppear { model.start() }
+    }
+
+    private func ageTitle(_ key: String) -> String {
+        ["future": "晚于扫描时间", "lastDay": "24 小时内", "lastWeek": "1 至 7 天",
+         "lastMonth": "7 至 30 天", "older": "30 天以上"][key] ?? key
     }
 }

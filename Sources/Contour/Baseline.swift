@@ -14,6 +14,12 @@ public struct Baseline {
               parent != root, !parent.hasPrefix(prefix) else {
             throw ScanError.invalidDestination
         }
+        // The same directory may have a different spelling on a case-insensitive volume.
+        var relationship = FileManager.URLRelationship.other
+        let measured = URL(fileURLWithPath: root, isDirectory: true)
+        try FileManager.default.getRelationship(&relationship, ofDirectoryAt: measured,
+                                                toItemAt: url.deletingLastPathComponent())
+        guard relationship == .other else { throw ScanError.invalidDestination }
     }
 
     public func save(_ snapshot: DiskSnapshot) throws {
