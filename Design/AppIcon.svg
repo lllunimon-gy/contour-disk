@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>Contour · gy</title>
+  <defs>
+    <linearGradient id="base" x1="0.12" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#7065e9"/>
+      <stop offset="1" stop-color="#292c71"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#base)"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="6"><path d="M19 63 C22 46 40 45 50 34 C61 22 64 15 80 20 C99 25 95 43 104 56 C115 74 108 97 89 101 C75 103 69 110 52 108 C36 106 19 90 19 63Z" stroke="#b2afe9"/>
+  <path d="M34 67 C34 56 51 55 59 43 C67 32 77 28 82 43 C88 59 98 64 93 78 C89 89 76 85 66 91 C48 99 34 84 34 67Z" stroke="#f7f4ff"/>
+  <path d="M49 70 C49 65 58 64 64 56 C70 48 73 59 76 63 Q83 74 68 75 C59 77 52 84 49 70Z" stroke="#f7f4ff"/></g>
+  <circle cx="80" cy="20" r="7" fill="#ffd596"/>
+</svg>
